@@ -131,6 +131,14 @@ impl Renderer {
         }
     }
 
+    /// Whether an image is in graphics memory. If so, and it is drawn before
+    /// the next frame is presented, its pixels are not looked at: a handle
+    /// with the same id will do, whether it has any or not.
+    #[cfg(feature = "image")]
+    pub fn is_on_device(&self, id: core::image::Id) -> bool {
+        self.image_cache.borrow().is_on_device(id)
+    }
+
     fn draw(
         &mut self,
         clear_color: Option<Color>,
@@ -384,6 +392,7 @@ impl Renderer {
                 self.image.prepare(
                     &self.engine.image_pipeline,
                     &self.engine.device,
+                    &self.engine.queue,
                     &mut self.staging_belt,
                     encoder,
                     &mut self.image_cache.borrow_mut(),

@@ -435,6 +435,9 @@ pub(super) enum Power {
 
 /// Reads the power state (`GetSystemPowerStatus`: a local, cheap call). Anything it does not say is `Mains`.
 pub(super) fn read_power() -> Power {
+    if super::SAVE_POWER.load(Ordering::Acquire) {
+        return Power::Battery;
+    }
     #[repr(C)]
     #[derive(Default)]
     struct SystemPowerStatus {

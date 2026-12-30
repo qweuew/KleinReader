@@ -8,17 +8,20 @@
 //! never started.
 
 pub mod markdown;
+mod picture;
 pub mod print;
 pub mod table;
 pub mod text;
 mod worker;
 
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::file_id::FileId;
 
+pub use picture::Picture;
 pub use text::{Anchor, Granularity, Link, PageText, Rect, Target};
 
 /// Edge length of a render tile in device pixels.
@@ -125,12 +128,12 @@ pub enum Event {
     Tile {
         doc: u64,
         key: TileKey,
-        bitmap: Bitmap,
+        picture: Picture,
     },
     Preview {
         doc: u64,
         page: u32,
-        bitmap: Bitmap,
+        picture: Picture,
     },
     Thumbnail {
         doc: u64,
@@ -177,6 +180,8 @@ pub struct Wanted {
     /// one sent before and wanted all the same has been dropped, and is.
     pub received: u64,
     pub previews_received: u64,
+    /// The pages in view, which are kept at hand after everything is done.
+    pub in_view: Range<u32>,
     pub previews: Vec<u32>,
     pub tiles: Vec<TileKey>,
     pub texts: Vec<u32>,
@@ -464,17 +469,18 @@ pub(crate) mod tests {
 
         while seen.len() < 2 {
             let (key, bitmap) = fixture.wait(|event| match event {
-                Event::Tile { key, bitmap, .. } => Some((key, bitmap)),
+                Event::Tile { key, picture, .. } => Some((key, picture)),
                 _ => None,
             });
+            let rgba = bitmap.rgba();
 
-            assert_eq!(bitmap.rgba.len() as u32, bitmap.width * bitmap.height * 4);
+            assert_eq!(rgba.len() as u32, bitmap.width * bitmap.height * 4);
 
             if key == title {
                 assert_eq!((bitmap.width, bitmap.height), (TILE, TILE));
                 // The heading puts ink on this tile, on white paper.
-                assert!(bitmap.rgba.chunks(4).any(|pixel| pixel[0] < 64));
-                assert_eq!(&bitmap.rgba[..4], [255, 255, 255, 255]);
+                assert!(rgba.chunks(4).any(|pixel| pixel[0] < 64));
+                assert_eq!(&rgba[..4], [255, 255, 255, 255]);
             } else {
                 assert_eq!((bitmap.width, bitmap.height), (1224 - 2 * TILE, TILE));
             }

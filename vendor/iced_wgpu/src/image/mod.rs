@@ -238,6 +238,7 @@ impl State {
         &mut self,
         pipeline: &Pipeline,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         belt: &mut wgpu::util::StagingBelt,
         encoder: &mut wgpu::CommandEncoder,
         cache: &mut Cache,
@@ -267,7 +268,13 @@ impl State {
                     clip_bounds,
                 } => {
                     if let Some((atlas_entry, bind_group)) = cache
-                        .upload_raster(device, encoder, belt, &image.handle)
+                        .upload_raster(
+                            device,
+                            queue,
+                            encoder,
+                            belt,
+                            &image.handle,
+                        )
                     {
                         match atlas.as_mut() {
                             None => {
@@ -743,12 +750,12 @@ fn add_instance(
         _rotation: rotation,
         _opacity: opacity,
         _position_in_atlas: [
-            x as f32 / atlas_size as f32,
-            y as f32 / atlas_size as f32,
+            x as f32 / atlas_size.width as f32,
+            y as f32 / atlas_size.height as f32,
         ],
         _size_in_atlas: [
-            width as f32 / atlas_size as f32,
-            height as f32 / atlas_size as f32,
+            width as f32 / atlas_size.width as f32,
+            height as f32 / atlas_size.height as f32,
         ],
         _layer: layer as u32,
         _snap: snap as u32,

@@ -81,6 +81,7 @@ mod device;
 mod instance;
 mod sampler;
 mod shader_compilation;
+mod shader_disk_cache;
 mod suballocation;
 mod types;
 mod view;

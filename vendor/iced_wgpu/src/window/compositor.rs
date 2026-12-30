@@ -189,7 +189,12 @@ impl Compositor {
                     ),
                     required_features: wgpu::Features::empty(),
                     required_limits: required_limits.clone(),
-                    memory_hints: wgpu::MemoryHints::MemoryUsage,
+                    // The smallest blocks there are. What is left of one
+                    // when the images in it come and go is lost.
+                    memory_hints: wgpu::MemoryHints::Manual {
+                        suballocated_device_memory_block_size: 4 * 1024 * 1024
+                            ..4 * 1024 * 1024,
+                    },
                     trace: wgpu::Trace::Off,
                     experimental_features: wgpu::ExperimentalFeatures::disabled(
                     ),

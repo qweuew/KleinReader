@@ -28,6 +28,10 @@ pub struct Settings {
     pub accent: crate::ui::theme::Accent,
     /// Keep the reader's place in each document.
     pub remember_places: bool,
+    /// Keep fewer rendered pages, at the price of rendering them again.
+    pub save_memory: bool,
+    /// Let HyperGlass follow the desktop more slowly, and only in front.
+    pub save_power: bool,
     pub check_for_updates: bool,
     /// When GitHub last answered what the latest version is, in seconds
     /// since 1970.
@@ -45,6 +49,8 @@ impl Default for Settings {
             theme: None,
             accent: crate::ui::theme::Accent::Theme,
             remember_places: true,
+            save_memory: false,
+            save_power: false,
             check_for_updates: false,
             updates_checked: 0,
             latest_version: None,

@@ -175,6 +175,11 @@ impl Cache {
     }
 
     #[cfg(feature = "image")]
+    pub fn is_on_device(&self, id: core::image::Id) -> bool {
+        self.raster.cache.is_on_device(id)
+    }
+
+    #[cfg(feature = "image")]
     pub fn measure_image(
         &mut self,
         handle: &core::image::Handle,
@@ -203,6 +208,7 @@ impl Cache {
     pub fn upload_raster(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         belt: &mut wgpu::util::StagingBelt,
         handle: &core::image::Handle,
@@ -235,6 +241,35 @@ impl Cache {
         const MAX_SYNC_SIZE: usize = 2 * 1024 * 1024;
 
         // TODO: Concurrent Wasm support
+        if image.len() < MAX_SYNC_SIZE
+            && atlas::has_own_texture(image.width(), image.height())
+        {
+            let (entry, bind_group) = atlas::own_texture(
+                device,
+                queue,
+                self.atlas.backend(),
+                self.atlas.layout(),
+                image.width(),
+                image.height(),
+                &image,
+            );
+
+            *memory = Memory::Device {
+                entry,
+                bind_group: Some(bind_group),
+                allocation: None,
+            };
+
+            if let Memory::Device {
+                entry,
+                bind_group: Some(bind_group),
+                ..
+            } = memory
+            {
+                return Some((entry, bind_group));
+            }
+        }
+
         if image.len() < MAX_SYNC_SIZE || cfg!(target_arch = "wasm32") {
             let entry = self.atlas.upload(
                 device,
@@ -584,6 +619,21 @@ mod worker {
             rgba: Bytes,
             callback: fn(&Shell),
         ) {
+            if atlas::has_own_texture(width, height) {
+                let (entry, bind_group) = atlas::own_texture(
+                    &self.device,
+                    &self.queue,
+                    self.backend,
+                    &self.texture_layout,
+                    width,
+                    height,
+                    &rgba,
+                );
+
+                self.finish([], handle, entry, bind_group, callback);
+                return;
+            }
+
             let mut encoder = self.device.create_command_encoder(
                 &wgpu::CommandEncoderDescriptor {
                     label: Some("raster image upload"),
@@ -608,14 +658,29 @@ mod worker {
                 return;
             };
 
+            self.belt.finish();
+            self.finish(
+                [encoder.finish()],
+                handle,
+                entry,
+                atlas.bind_group().clone(),
+                callback,
+            );
+            self.belt.recall();
+        }
+
+        /// Submits an upload, and hands the image over once it is there.
+        fn finish<const N: usize>(
+            &self,
+            commands: [wgpu::CommandBuffer; N],
+            handle: image::Handle,
+            entry: atlas::Entry,
+            bind_group: Arc<wgpu::BindGroup>,
+            callback: fn(&Shell),
+        ) {
             let output = self.output.clone();
             let shell = self.shell.clone();
-
-            self.belt.finish();
-            let submission = self.queue.submit([encoder.finish()]);
-            self.belt.recall();
-
-            let bind_group = atlas.bind_group().clone();
+            let submission = self.queue.submit(commands);
 
             self.queue.on_submitted_work_done(move || {
                 let _ = output.send(Work::Upload {

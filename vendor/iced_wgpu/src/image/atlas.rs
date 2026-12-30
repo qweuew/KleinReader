@@ -10,8 +10,92 @@ pub use layer::Layer;
 
 use allocator::Allocator;
 
-pub const DEFAULT_SIZE: u32 = 2048;
+// The atlas holds what is small, icons above all: see `own_texture`.
+pub const DEFAULT_SIZE: u32 = 512;
 pub const MAX_SIZE: u32 = 2048;
+
+/// Whether an image gets a texture of its own. An atlas of large images takes
+/// memory a whole layer at a time, never gives any back, and is there twice
+/// while it grows.
+pub fn has_own_texture(width: u32, height: u32) -> bool {
+    width.max(height) <= MAX_SIZE && width * height >= 128 * 256
+}
+
+/// Uploads an image to a texture that holds it and nothing else.
+pub fn own_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    backend: wgpu::Backend,
+    layout: &wgpu::BindGroupLayout,
+    width: u32,
+    height: u32,
+    pixels: &[u8],
+) -> (Entry, Arc<wgpu::BindGroup>) {
+    let extent = wgpu::Extent3d {
+        width,
+        height,
+        depth_or_array_layers: 1,
+    };
+
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("iced_wgpu::image texture"),
+        size: wgpu::Extent3d {
+            // On the GL backend one layer would not be an array of them: see
+            // `Atlas::with_size`.
+            depth_or_array_layers: match backend {
+                wgpu::Backend::Gl => 2,
+                _ => 1,
+            },
+            ..extent
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: if color::GAMMA_CORRECTION {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        },
+        usage: wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+
+    // Unlike a `StagingBelt`, the queue lets go of the memory the pixels
+    // travel in once they have arrived.
+    queue.write_texture(
+        texture.as_image_copy(),
+        pixels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4 * width),
+            rows_per_image: None,
+        },
+        extent,
+    );
+
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("iced_wgpu::image texture bind group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&view),
+        }],
+    });
+
+    (
+        Entry::Contiguous(Allocation::Full {
+            layer: 0,
+            size: Size::new(width, height),
+        }),
+        Arc::new(bind_group),
+    )
+}
 
 use crate::core::Size;
 use crate::graphics::color;
@@ -101,6 +185,14 @@ impl Atlas {
             texture_layout,
             layers,
         }
+    }
+
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.texture_layout
+    }
+
+    pub fn backend(&self) -> wgpu::Backend {
+        self.backend
     }
 
     pub fn bind_group(&self) -> &Arc<wgpu::BindGroup> {
@@ -194,7 +286,7 @@ impl Atlas {
 
                 return Some(Entry::Contiguous(Allocation::Full {
                     layer: i,
-                    size: self.size,
+                    size: Size::new(self.size, self.size),
                 }));
             }
 
@@ -202,7 +294,7 @@ impl Atlas {
 
             return Some(Entry::Contiguous(Allocation::Full {
                 layer: self.layers.len() - 1,
-                size: self.size,
+                size: Size::new(self.size, self.size),
             }));
         }
 

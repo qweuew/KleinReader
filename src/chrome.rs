@@ -6,6 +6,7 @@ mod platform {
  use windows::Win32::UI::WindowsAndMessaging::*;
  use windows::Win32::Graphics::Gdi::ScreenToClient;
  use windows::Win32::UI::HiDpi::GetDpiForWindow;
+ use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute,DWMWA_BORDER_COLOR,DWMWA_COLOR_NONE,DWMWA_WINDOW_CORNER_PREFERENCE,DWMWCP_ROUND};
  const ID:usize=0x4B4C0005;
  fn hit(x:i32,y:i32,w:i32,h:i32,dpi:u32,max:bool)->Option<i32>{
    let s=dpi.max(96) as f32/96.;let e=(6.*s).round() as i32;
@@ -34,6 +35,12 @@ mod platform {
    let small=SendMessageW(hwnd,WM_GETICON,Some(WPARAM(ICON_SMALL as usize)),None);
    let big=SendMessageW(hwnd,WM_GETICON,Some(WPARAM(ICON_BIG as usize)),None);
    if small.0!=0 && big.0==0{let _=SendMessageW(hwnd,WM_SETICON,Some(WPARAM(ICON_BIG as usize)),Some(LPARAM(small.0)));}
+   // Windows leaves an undecorated window square unless asked, and the glass
+   // rim is drawn for a rounded one. The compositor does the cutting, and
+   // does none while the window is maximized. The line it would draw round the
+   // edge goes: it would hide the rim. Both fail harmlessly on Windows 10.
+   let _=DwmSetWindowAttribute(hwnd,DWMWA_WINDOW_CORNER_PREFERENCE,(&DWMWCP_ROUND.0 as *const i32).cast(),4);
+   let _=DwmSetWindowAttribute(hwnd,DWMWA_BORDER_COLOR,(&DWMWA_COLOR_NONE as *const u32).cast(),4);
    let _=SetWindowSubclass(hwnd,Some(proc),ID,0);
  }}}
  #[test] fn title_hit_regions(){assert_eq!(hit(100,15,1180,840,96,false),Some(HTCAPTION as i32));assert_eq!(hit(1150,15,1180,840,96,false),None);assert_eq!(hit(0,0,1180,840,96,false),Some(HTTOPLEFT as i32));assert_eq!(hit(0,0,1180,840,96,true),Some(HTCAPTION as i32));assert_eq!(hit(100,100,1180,840,96,false),None);}

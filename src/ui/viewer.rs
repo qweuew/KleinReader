@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::text::{self, Rect};
 use crate::engine::{
-    Anchor, Bitmap, DocInfo, Granularity, Link, Match, PageSize, PageText, TILE, TileKey, Wanted,
+    Anchor, Bitmap, DocInfo, Granularity, Link, Match, PageSize, PageText, Picture, TILE, TileKey, Wanted,
     page_pixels,
 };
 use crate::trace;
@@ -55,6 +55,12 @@ const ZOOM_STEPS: [f32; 17] = [
 /// within these bounds.
 const TILE_SPARE: std::ops::RangeInclusive<usize> = 8 * 1024 * 1024..=64 * 1024 * 1024;
 const TEXT_CACHE: usize = 48;
+/// Previews kept, and how many when saving memory: never fewer than the
+/// pages in view that are given one.
+const PREVIEWS: usize = 6;
+const PREVIEWS_SAVING: usize = PREVIEWED;
+/// With more pages than this in view, none is given a preview.
+const PREVIEWED: usize = 4;
 /// Thumbnails kept beyond those the sidebar is showing: the ones standing in
 /// for pages in view, and a few the sidebar has just scrolled past.
 const THUMBNAIL_SPARE: usize = 12;
@@ -114,7 +120,8 @@ struct Selection {
 }
 
 struct Tile {
-    handle: image::Handle,
+    picture: Picture,
+    /// Bytes of its pixels, unpacked.
     bytes: usize,
 }
 
@@ -137,7 +144,7 @@ pub struct Viewer {
     tiles: LruCache<TileKey, Tile>,
     tile_bytes: usize,
     thumbnails: LruCache<u32, image::Handle>,
-    previews: LruCache<u32, image::Handle>,
+    previews: LruCache<u32, Picture>,
     previews_received: u64,
     texts: LruCache<u32, Arc<PageText>>,
     selection: Option<Selection>,
@@ -157,6 +164,8 @@ pub struct Viewer {
     needed: usize,
     /// Tiles of this document taken in so far: see [`Wanted::received`].
     received: u64,
+    /// Keep as little as the view can do with.
+    save_memory: bool,
 }
 
 impl Default for Viewer {
@@ -176,7 +185,7 @@ impl Default for Viewer {
             tiles: LruCache::unbounded(),
             tile_bytes: 0,
             thumbnails: LruCache::new(NonZeroUsize::new(THUMBNAIL_SPARE).unwrap()),
-            previews: LruCache::new(NonZeroUsize::new(6).unwrap()),
+            previews: LruCache::new(NonZeroUsize::new(PREVIEWS).unwrap()),
             previews_received: 0,
             texts: LruCache::new(NonZeroUsize::new(TEXT_CACHE).unwrap()),
             selection: None,
@@ -187,11 +196,18 @@ impl Default for Viewer {
             missing: 0,
             needed: 0,
             received: 0,
+            save_memory: false,
         }
     }
 }
 
 impl Viewer {
+    pub fn set_save_memory(&mut self, save: bool) {
+        self.save_memory = save;
+        self.previews.resize(NonZeroUsize::new(if save { PREVIEWS_SAVING } else { PREVIEWS }).unwrap());
+        self.trim_tiles();
+    }
+
     pub fn document(&self) -> Option<&Arc<DocInfo>> {
         self.doc.as_ref()
     }
@@ -989,9 +1005,16 @@ impl Viewer {
         self.missing = wanted.tiles.len();
 
         let visible = self.visible_pages();
+
+        self.put_away(&visible);
+
+        if !self.save_memory {
+            wanted.in_view = visible.clone();
+        }
+
         // Limit overview work at tiny zooms where many pages fit in the view.
-        // Unlike thumbnails, previews are a dedicated bounded cache (6 pages).
-        if visible.len() <= 4 {
+        // Unlike thumbnails, previews are a dedicated bounded cache.
+        if visible.len() <= PREVIEWED {
             for page in visible.clone() {
                 if self.previews.get(&page).is_none() {
                     wanted.previews.push(page);
@@ -1009,7 +1032,7 @@ impl Viewer {
             self.prefetch_slides(page, &mut wanted.tiles);
         } else {
             // Prefetch ahead, then a little behind.
-            let span = self.viewport.height as f64;
+            let span = self.viewport.height as f64 * if self.save_memory { 0.5 } else { 1.0 };
             let (ahead, behind) = if self.heading >= 0.0 {
                 ((bottom, bottom + span), (top - span * 0.5, top))
             } else {
@@ -1043,7 +1066,38 @@ impl Viewer {
             }
         }
 
+        // Otherwise the next tile to come in does.
+        if self.save_memory {
+            self.trim_tiles();
+        }
+
         wanted
+    }
+
+    /// Packs up the pictures that are not being drawn.
+    fn put_away(&self, visible: &Range<u32>) {
+        let (top, bottom) = (self.scroll_y, self.scroll_y + self.viewport.height as f64);
+        let shown: Vec<_> = visible
+            .clone()
+            .filter_map(|page| {
+                let scale = self.display_scale(page)?;
+                Some((page, scale.to_bits(), self.tile_range(page, scale, top, bottom)))
+            })
+            .collect();
+
+        for (key, tile) in &self.tiles {
+            if !shown.iter().any(|(page, scale, (cols, rows))| {
+                key.page == *page && key.scale == *scale && cols.contains(&key.col) && rows.contains(&key.row)
+            }) {
+                tile.picture.put_away();
+            }
+        }
+
+        for (page, preview) in &self.previews {
+            if self.save_memory || !visible.contains(page) {
+                preview.put_away();
+            }
+        }
     }
 
     /// Asks for what is missing of the slides either side of `page`, at the
@@ -1088,21 +1142,28 @@ impl Viewer {
     /// it was still wanted would be rendered again, only to push out
     /// another.
     fn tile_budget(&self) -> usize {
+        if self.save_memory {
+            return self.needed;
+        }
+
         self.needed + (self.needed / 2).clamp(*TILE_SPARE.start(), *TILE_SPARE.end())
     }
 
-    pub fn insert_tile(&mut self, key: TileKey, bitmap: Bitmap) {
+    pub fn insert_tile(&mut self, key: TileKey, picture: impl Into<Picture>) {
         self.received += 1;
 
-        let bytes = bitmap.rgba.len();
-        let handle = image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba);
+        let picture = picture.into();
+        let bytes = picture.width as usize * picture.height as usize * 4;
 
-        if let Some(previous) = self.tiles.put(key, Tile { handle, bytes }) {
+        if let Some(previous) = self.tiles.put(key, Tile { picture, bytes }) {
             self.tile_bytes -= previous.bytes;
         }
 
         self.tile_bytes += bytes;
+        self.trim_tiles();
+    }
 
+    fn trim_tiles(&mut self) {
         let budget = self.tile_budget();
 
         while self.tile_bytes > budget {
@@ -1116,11 +1177,13 @@ impl Viewer {
     /// Development aid: what the caches hold, for the trace.
     pub fn cache_report(&self) -> String {
         format!(
-            "{} tiles in {:.1} MiB (budget {:.1} MiB), {} previews, {} thumbnails, {} text layers of {} glyphs",
+            "{} tiles in {:.1} MiB for {:.1} (budget {:.1} MiB), {} previews in {:.1} MiB, {} thumbnails, {} text layers of {} glyphs",
             self.tiles.len(),
+            self.tiles.iter().map(|(_, tile)| tile.picture.held()).sum::<usize>() as f64 / (1024.0 * 1024.0),
             self.tile_bytes as f64 / (1024.0 * 1024.0),
             self.tile_budget() as f64 / (1024.0 * 1024.0),
             self.previews.len(),
+            self.previews.iter().map(|(_, preview)| preview.held()).sum::<usize>() as f64 / (1024.0 * 1024.0),
             self.thumbnails.len(),
             self.texts.len(),
             self.texts
@@ -1130,9 +1193,9 @@ impl Viewer {
         )
     }
 
-    pub fn insert_preview(&mut self, page: u32, bitmap: Bitmap) {
+    pub fn insert_preview(&mut self, page: u32, picture: impl Into<Picture>) {
         self.previews_received += 1;
-        self.previews.put(page, image::Handle::from_rgba(bitmap.width, bitmap.height, bitmap.rgba));
+        self.previews.put(page, picture.into());
     }
 
     pub fn has_preview(&self, page: u32) -> bool {
@@ -1571,6 +1634,8 @@ struct State {
     moved: Option<Instant>,
     /// The cursor has been at rest over a slide for long enough to hide.
     hidden: bool,
+    /// Pictures the viewer had taken in when last drawn.
+    received: u64,
 }
 
 impl<Message> View<'_, Message> {
@@ -1643,6 +1708,17 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 }
                 _ => {}
             }
+        }
+
+        // New pictures are drawn once from memory and from then on off the
+        // graphics device: a second frame frees the memory.
+        let received = self.viewer.received + self.viewer.previews_received;
+
+        if matches!(event, Event::Window(window::Event::RedrawRequested(_)))
+            && state.received != received
+        {
+            state.received = received;
+            shell.request_redraw();
         }
 
         let mut publish = |interaction| shell.publish((self.on_interaction)(interaction));
@@ -1902,8 +1978,11 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                 // Keep the complete image resident in the graphics renderer as
                 // an underlay, even when crisp tiles cover it, to avoid a first
                 // texture upload during rapid zoom after a long reading pause.
-                if let Some(preview) = viewer.previews.peek(&page).or_else(|| viewer.thumbnails.peek(&page)) {
-                    renderer.draw_image(image::Image::new(preview.clone()), rect, bounds);
+                // Not when saving memory: tiles that are all there hide it.
+                let hidden = viewer.save_memory && viewer.has_complete_scale(page, scale);
+
+                if !hidden && let Some(preview) = viewer.previews.peek(&page).map(|preview| drawn(preview, renderer)).or_else(|| viewer.thumbnails.peek(&page).cloned()) {
+                    renderer.draw_image(image::Image::new(preview), rect, bounds);
                 }
 
                 if let Some(paint_scale) = viewer.display_scale(page) {
@@ -1919,8 +1998,9 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
                             if let Some(tile) = viewer.tiles.peek(&key) {
                                 let x = col as u32 * TILE;
                                 let y = row as u32 * TILE;
+                                let handle = drawn(&tile.picture, renderer);
                                 renderer.draw_image(
-                                    image::Image::new(tile.handle.clone()).snap(current),
+                                    image::Image::new(handle).snap(current),
                                     Rectangle {
                                         x: rect.x + x as f32 * step_x,
                                         y: rect.y + y as f32 * step_y,
@@ -2010,6 +2090,15 @@ impl<Message> Widget<Message, iced::Theme, iced::Renderer> for View<'_, Message>
             }
         });
     }
+}
+
+/// A picture for `renderer` to draw next.
+fn drawn(picture: &Picture, renderer: &iced::Renderer) -> image::Handle {
+    picture.handle(match renderer {
+        iced::Renderer::Primary(renderer) => renderer.is_on_device(picture.id()),
+        // Drawing in software takes the pixels each time.
+        iced::Renderer::Secondary(_) => false,
+    })
 }
 
 #[cfg(test)]
@@ -2224,6 +2313,37 @@ pub(crate) mod tests {
         let target=v.device_scale();
         render_until_complete(&mut v);
         assert_eq!(v.display_scale(0),Some(target));
+    }
+
+    /// Scrolls some way and back, and says how much is held at the end.
+    fn held_after_reading(save_memory: bool) -> usize {
+        let mut viewer = viewer(10);
+        viewer.set_save_memory(save_memory);
+        viewer.set_viewport(Size::new(1100.0, 710.0));
+
+        for _ in 0..6 {
+            render_until_complete(&mut viewer);
+            viewer.scroll_by(0.0, 700.0);
+        }
+
+        render_until_complete(&mut viewer);
+
+        let page = viewer.visible_pages().start;
+        assert_eq!(viewer.display_scale(page), Some(viewer.device_scale()));
+        viewer.tile_bytes
+    }
+
+    #[test]
+    fn saving_memory_holds_less_and_still_has_what_is_shown() {
+        assert!(held_after_reading(true) < held_after_reading(false));
+
+        // Turned on in the middle of reading, it lets go at once.
+        let mut viewer = viewer(10);
+        render_until_complete(&mut viewer);
+        viewer.scroll_by(0.0, 700.0);
+        render_until_complete(&mut viewer);
+        viewer.set_save_memory(true);
+        assert!(viewer.tile_bytes <= viewer.needed);
     }
 
     #[test]

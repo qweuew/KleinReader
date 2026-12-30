@@ -119,6 +119,7 @@ mod platform {
     /// Which parts of the window are painted opaque, in device pixels: no glass is drawn under them.
     pub fn set_opaque(handle:isize,rects:&[[f32;4]]){if handle!=0{rf_glass::set_opaque(handle,rects);}}
     pub fn detach(handle:isize){if handle!=0{rf_glass::detach(handle);}}
+    pub fn set_save_power(on:bool){rf_glass::set_save_power(on);}
 
     // Query our hidden HWND only. The GetIconInfo bitmaps are owned by this
     // probe; the HICON itself belongs to winit and is not destroyed.
@@ -152,7 +153,7 @@ mod platform {
 }
 
 #[cfg(windows)]
-pub use platform::{apply,supports_platform,probe,poll,detach,set_opaque};
+pub use platform::{apply,supports_platform,probe,poll,detach,set_opaque,set_save_power};
 
 #[cfg(not(windows))]
 pub fn supports_platform()->Result<(),String>{Err("Native Windows Desktop Acrylic is unavailable on this platform".into())}
@@ -168,3 +169,5 @@ pub fn poll(_:isize)->Status{Status::fallback("Not Windows")}
 pub fn detach(_:isize){}
 #[cfg(not(windows))]
 pub fn set_opaque(_:isize,_:&[[f32;4]]){}
+#[cfg(not(windows))]
+pub fn set_save_power(_:bool){}

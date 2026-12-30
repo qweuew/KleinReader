@@ -134,7 +134,7 @@ fn main() -> iced::Result {
 
     options.scale_factor = display_scale_factor();
 
-    graphics::select();
+    graphics::select(options.store.directory().map(|folder| folder.join("shader-cache")));
     discover_fonts();
 
     app::run(options)

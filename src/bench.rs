@@ -100,8 +100,8 @@ pub fn run(path: PathBuf) -> i32 {
     );
 
     wait(&events, count, |event| match event {
-        Event::Tile { bitmap, .. } => {
-            pixels += bitmap.width as u64 * bitmap.height as u64;
+        Event::Tile { picture, .. } => {
+            pixels += picture.width as u64 * picture.height as u64;
             true
         }
         _ => false,
@@ -242,8 +242,8 @@ pub fn zoom_test(path: PathBuf, report: PathBuf) -> i32 {
                     return Err(format!("Zoom {zoom:.2} did not settle. {}", viewer.cache_report()));
                 }
                 match events.recv_timeout(Duration::from_secs(3)).map_err(|err| err.to_string())? {
-                    Event::Tile { doc: id, key, bitmap } if id == doc.id => { viewer.insert_tile(key, bitmap); received += 1; }
-                    Event::Preview { doc: id, page, bitmap } if id == doc.id => { viewer.insert_preview(page, bitmap); preview_ms = Some(milliseconds(started)); }
+                    Event::Tile { doc: id, key, picture } if id == doc.id => { viewer.insert_tile(key, picture); received += 1; }
+                    Event::Preview { doc: id, page, picture } if id == doc.id => { viewer.insert_preview(page, picture); preview_ms = Some(milliseconds(started)); }
                     Event::Thumbnail { doc: id, page, bitmap } if id == doc.id => viewer.insert_thumbnail(page, bitmap),
                     Event::Text { doc: id, page, text } if id == doc.id => viewer.insert_text(page, text),
                     _ => {}

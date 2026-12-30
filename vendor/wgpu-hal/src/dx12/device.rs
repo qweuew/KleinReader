@@ -397,14 +397,32 @@ impl super::Device {
 
         let full_stage = format!("{}_{}", naga_stage.to_hlsl_str(), key.shader_model.to_str());
 
-        let compiled_shader = self.compiler_container.compile(
-            self,
-            &key.source,
-            source_name,
-            &key.entry_point,
-            stage_bit,
-            &full_stage,
-        )?;
+        // Klein: kept between runs, see `shader_disk_cache`.
+        let kept = super::shader_disk_cache::path(&key.source, &key.entry_point, &full_stage);
+        let compiled_shader =
+            if let Some(shader) = kept.as_ref().and_then(super::shader_disk_cache::load) {
+                super::CompiledShader::Precompiled(shader)
+            } else {
+                let shader = self.compiler_container.compile(
+                    self,
+                    &key.source,
+                    source_name,
+                    &key.entry_point,
+                    stage_bit,
+                    &full_stage,
+                )?;
+
+                if let (Some(path), super::CompiledShader::Fxc(blob)) = (&kept, &shader) {
+                    super::shader_disk_cache::store(path, unsafe {
+                        core::slice::from_raw_parts(
+                            blob.GetBufferPointer().cast(),
+                            blob.GetBufferSize(),
+                        )
+                    });
+                }
+
+                shader
+            };
 
         {
             let mut shader_cache = self.shader_cache.lock();

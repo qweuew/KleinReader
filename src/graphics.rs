@@ -16,8 +16,10 @@
 //! for a window the other one draws with ease.
 
 /// Settles the backend. Call before anything else is running: it sets
-/// environment variables, which is how the renderer is told.
-pub fn select() {
+/// environment variables, which is how the renderer is told. Compiled
+/// shaders are kept in the folder `shaders`, if one is given.
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn select(shaders: Option<std::path::PathBuf>) {
     #[cfg(windows)]
     {
         use std::sync::atomic::Ordering;
@@ -39,6 +41,14 @@ pub fn select() {
             // starts with the one the main display is on.
             if std::env::var_os("WGPU_POWER_PREF").is_none() {
                 std::env::set_var("WGPU_POWER_PREF", "none");
+                // And no other need be looked at. Looking wakes a card that
+                // is asleep, which holds the window up for over a second.
+                std::env::set_var("KLEIN_FIRST_ADAPTER", "1");
+            }
+            if let Some(folder) = shaders
+                && std::env::var_os("KLEIN_SHADER_CACHE").is_none()
+            {
+                std::env::set_var("KLEIN_SHADER_CACHE", folder);
             }
             match backend.as_deref() {
                 // Windows always has Direct3D 12. Naming it stops the
@@ -53,7 +63,31 @@ pub fn select() {
                 Some(_) => {}
             }
         }
+
+        if backend.is_none() {
+            wake_driver();
+        }
     }
+}
+
+/// Starts the driver on another thread while the main one makes the window.
+/// Direct3D gives everyone in a process the same device for a card, so the
+/// renderer finds it ready. It uses the device for as long as it runs, so
+/// nothing is kept that would otherwise be let go.
+#[cfg(windows)]
+fn wake_driver() {
+    use iced_wgpu::wgpu;
+
+    let _ = std::thread::Builder::new().name("graphics".into()).spawn(|| {
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::DX12,
+            flags: wgpu::InstanceFlags::empty(),
+            ..Default::default()
+        });
+
+        std::mem::forget(instance.enumerate_adapters(wgpu::Backends::DX12));
+        crate::trace::mark("graphics driver ready");
+    });
 }
 
 /// Holds a frame back until the compositor is ready for one, when frames

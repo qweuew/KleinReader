@@ -124,8 +124,12 @@ impl Storage {
 #[derive(Debug, Clone)]
 pub struct Pipeline {
     msaa: Option<msaa::Pipeline>,
-    solid: solid::Pipeline,
-    gradient: gradient::Pipeline,
+    format: wgpu::TextureFormat,
+    antialiasing: Option<Antialiasing>,
+    // Klein: made when the first mesh is drawn, which here is never.
+    meshes: std::sync::Arc<
+        std::sync::OnceLock<(solid::Pipeline, gradient::Pipeline)>,
+    >,
 }
 
 pub struct State {
@@ -167,6 +171,21 @@ impl State {
                 * scale
         };
 
+        let (solid, gradient) = pipeline.meshes.get_or_init(|| {
+            (
+                solid::Pipeline::new(
+                    device,
+                    pipeline.format,
+                    pipeline.antialiasing,
+                ),
+                gradient::Pipeline::new(
+                    device,
+                    pipeline.format,
+                    pipeline.antialiasing,
+                ),
+            )
+        });
+
         for item in items {
             match item {
                 Item::Group {
@@ -175,9 +194,7 @@ impl State {
                 } => {
                     if self.layers.len() <= self.prepare_layer {
                         self.layers.push(Layer::new(
-                            device,
-                            &pipeline.solid,
-                            &pipeline.gradient,
+                            device, solid, gradient,
                         ));
                     }
 
@@ -186,8 +203,8 @@ impl State {
                         device,
                         encoder,
                         belt,
-                        &pipeline.solid,
-                        &pipeline.gradient,
+                        solid,
+                        gradient,
                         meshes,
                         projection * *transformation,
                     );
@@ -202,8 +219,8 @@ impl State {
                         device,
                         encoder,
                         belt,
-                        &pipeline.solid,
-                        &pipeline.gradient,
+                        solid,
+                        gradient,
                         cache,
                         projection * *transformation,
                     );
@@ -223,6 +240,10 @@ impl State {
         screen_transformation: Transformation,
     ) -> usize {
         let mut layer_count = 0;
+        // Everything drawn has been prepared.
+        let Some((solid, gradient)) = pipeline.meshes.get() else {
+            return 0;
+        };
 
         let items = batch.iter().filter_map(|item| match item {
             Item::Group {
@@ -256,8 +277,8 @@ impl State {
             encoder,
             target,
             self.msaa.as_ref().zip(pipeline.msaa.as_ref()),
-            &pipeline.solid,
-            &pipeline.gradient,
+            solid,
+            gradient,
             bounds,
             items,
         );
@@ -280,8 +301,9 @@ impl Pipeline {
     ) -> Pipeline {
         Pipeline {
             msaa: antialiasing.map(|a| msaa::Pipeline::new(device, format, a)),
-            solid: solid::Pipeline::new(device, format, antialiasing),
-            gradient: gradient::Pipeline::new(device, format, antialiasing),
+            format,
+            antialiasing,
+            meshes: std::sync::Arc::default(),
         }
     }
 }

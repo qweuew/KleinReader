@@ -153,6 +153,11 @@ impl crate::Instance for super::Instance {
     ) -> Vec<crate::ExposedAdapter<super::Api>> {
         let adapters = auxil::dxgi::factory::enumerate_adapters(self.factory.clone());
 
+        // Klein: exposing an adapter creates a device on it, which wakes a
+        // sleeping graphics card and takes it over a second. The first usable
+        // one is the one that drives the main display.
+        let only_first = std::env::var_os("KLEIN_FIRST_ADAPTER").is_some();
+
         adapters
             .into_iter()
             .filter_map(|raw| {
@@ -166,6 +171,7 @@ impl crate::Instance for super::Instance {
                     self.options.clone(),
                 )
             })
+            .take(if only_first { 1 } else { usize::MAX })
             .collect()
     }
 }

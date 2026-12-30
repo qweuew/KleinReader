@@ -71,6 +71,10 @@ impl Cache {
         self.should_trim = true;
     }
 
+    pub fn is_on_device(&self, id: image::Id) -> bool {
+        matches!(self.map.get(&id), Some(Memory::Device { .. }))
+    }
+
     pub fn contains(&self, handle: &image::Handle) -> bool {
         self.map.contains_key(&handle.id())
     }

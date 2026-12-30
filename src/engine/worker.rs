@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use pdfium_render::prelude::*;
 
@@ -22,6 +24,10 @@ type Emit = Box<dyn Fn(Event) + Send>;
 /// than the pages around the view, though: a parsed page holds every image
 /// on it decoded, which runs to megabytes each.
 const PAGE_CACHE: usize = 4;
+
+/// How long there has to be nothing to do before the pages that are out of
+/// view are let go of as well.
+const REST: Duration = Duration::from_secs(2);
 
 const OUTLINE_LIMIT: usize = 20_000;
 
@@ -299,6 +305,8 @@ fn collect_outline(first: PdfBookmark, depth: u16, out: &mut Vec<OutlineItem>) {
 enum Task {
     /// Nothing is left to do: let go of what the work needed.
     Tidy,
+    /// Nothing has been for a while: keep only these pages.
+    Rest(Range<u32>),
     /// A tile, and how many the UI had taken in when it asked.
     Tile(TileKey, u64),
     Text(u32),
@@ -445,7 +453,19 @@ impl<'p> Session<'_, 'p> {
                         break Task::Tidy;
                     }
 
-                    queue = self.shared.wake.wait(queue).ok()?;
+                    let in_view = &queue.wanted.in_view;
+
+                    if self.pages.iter().all(|(page, _)| in_view.contains(page)) {
+                        queue = self.shared.wake.wait(queue).ok()?;
+                    } else {
+                        let (guard, wait) = self.shared.wake.wait_timeout(queue, REST).ok()?;
+
+                        if wait.timed_out() {
+                            break Task::Rest(guard.wanted.in_view.clone());
+                        }
+
+                        queue = guard;
+                    }
                 }
             };
 
@@ -453,6 +473,7 @@ impl<'p> Session<'_, 'p> {
 
             match task {
                 Task::Tidy => self.tidy(),
+                Task::Rest(in_view) => self.pages.retain(|(page, _)| in_view.contains(page)),
                 Task::Tile(key, received) => self.tile(key, received),
                 Task::Text(page) => self.text(page),
                 Task::Thumbnail(page) => self.thumbnail(page),
@@ -596,7 +617,7 @@ impl<'p> Session<'_, 'p> {
             (self.emit)(Event::Tile {
                 doc: self.info.id,
                 key,
-                bitmap,
+                picture: bitmap.into(),
             });
         }
     }
@@ -617,7 +638,7 @@ impl<'p> Session<'_, 'p> {
         if let Some(bitmap) = render(page, region) {
             self.previews_sent += 1;
             self.preview_sent.push_back((index, self.previews_sent));
-            (self.emit)(Event::Preview { doc: self.info.id, page: index, bitmap });
+            (self.emit)(Event::Preview { doc: self.info.id, page: index, picture: bitmap.into() });
         }
     }
 

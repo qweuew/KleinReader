@@ -129,6 +129,8 @@ pub enum Message {
     OverlayBlocked,
     RememberPlaces(bool),
     ForgetPlaces,
+    SaveMemory(bool),
+    SavePower(bool),
     CheckForUpdates(bool),
     /// It is time to look for a new version, if it has been a while.
     UpdatesDue,
@@ -318,6 +320,8 @@ impl App {
             resting_since: None,
         };
 
+        app.apply_savings();
+
         trace::mark("boot");
 
         // The window does not exist yet, but where the page view will be in
@@ -478,6 +482,11 @@ impl App {
                 Tone::Error,
             );
         }
+    }
+
+    fn apply_savings(&mut self) {
+        self.viewer.set_save_memory(self.settings.save_memory);
+        crate::glass::set_save_power(self.settings.save_power);
     }
 
     /// Lets other processes find the window by the document in it.
@@ -940,6 +949,7 @@ impl App {
                 // Another window may have changed them.
                 if self.settings_open {
                     self.settings = self.store.settings();
+                    self.apply_savings();
                     self.updates.status = None;
                 }
             }
@@ -956,6 +966,14 @@ impl App {
                     Tone::Error,
                 ),
             },
+            Message::SaveMemory(save) => {
+                self.change_settings(|settings| settings.save_memory = save);
+                self.apply_savings();
+            }
+            Message::SavePower(save) => {
+                self.change_settings(|settings| settings.save_power = save);
+                self.apply_savings();
+            }
             Message::CheckForUpdates(check) => {
                 self.change_settings(|settings| settings.check_for_updates = check);
             }
@@ -1154,12 +1172,12 @@ impl App {
 
                 self.notify(format!("Could not open {name}. {error}"), Tone::Error);
             }
-            engine::Event::Tile { doc, key, bitmap } if Some(doc) == current => {
+            engine::Event::Tile { doc, key, picture } if Some(doc) == current => {
                 trace::mark("first tile received");
-                self.viewer.insert_tile(key, bitmap);
+                self.viewer.insert_tile(key, picture);
             }
-            engine::Event::Preview { doc, page, bitmap } if Some(doc) == current => {
-                self.viewer.insert_preview(page, bitmap);
+            engine::Event::Preview { doc, page, picture } if Some(doc) == current => {
+                self.viewer.insert_preview(page, picture);
             }
             engine::Event::Thumbnail { doc, page, bitmap } if Some(doc) == current => {
                 self.viewer.insert_thumbnail(page, bitmap);

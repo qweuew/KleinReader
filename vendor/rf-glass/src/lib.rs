@@ -463,6 +463,8 @@ pub(crate) fn set_revealing(on: bool) {
 static TINT_OPACITY_OVERRIDE: Mutex<Option<f32>> = Mutex::new(None);
 /// The setting "freeze the glass while not in front" (see [`set_freeze_when_behind`]).
 static FREEZE_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The setting "save power" (see [`set_save_power`]).
+pub(crate) static SAVE_POWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Other windows of ours (menus, flyouts, the Properties window, the preview pane's host) that asked to stay out of the screen capture.
 /// The exclusion only exists while some window has glass. With `CaptureMode::Affinity` it is applied when the first one gets it and
 /// lifted when the last one lets go, so a window that outlives the glass does not stay invisible to screenshots and screen sharing; with
@@ -921,6 +923,14 @@ pub fn set_freeze_when_behind(on: bool) {
     if FREEZE_BEHIND.swap(on, Ordering::AcqRel) != on {
         send_if_running(Cmd::CareChanged);
     }
+}
+
+/// The setting "save power" (off by default, for the whole process): the glass follows the screen at the rate it has on battery,
+/// whatever the power source, and freezes while its window is not in front ([`set_freeze_when_behind`]). A running capture takes the
+/// new rate at its next look at the power state.
+pub fn set_save_power(on: bool) {
+    SAVE_POWER.store(on, Ordering::Release);
+    set_freeze_when_behind(on);
 }
 
 /// The value set by [`set_freeze_when_behind`].

@@ -53,6 +53,25 @@ pub fn panel(app: &App) -> Element<'_, Message> {
     ]
     .spacing(8);
 
+    let savings = column![
+        text("Performance").size(theme::TEXT).font(strong()),
+        switch(palette, "Save memory", settings.save_memory, Message::SaveMemory),
+        note(
+            palette,
+            "Keeps only the pages near you. Others take a moment to sharpen \
+             when you scroll or zoom."
+                .to_owned()
+        ),
+        switch(palette, "Save power", settings.save_power, Message::SavePower),
+        note(
+            palette,
+            "HyperGlass follows the desktop at 30 frames a second, and pauses \
+             while another window is in front."
+                .to_owned()
+        ),
+    ]
+    .spacing(8);
+
     let (status, action) = match &updates.available {
         _ if updates.checking => ("Checking for updates…".to_owned(), None),
         Some(available) => (announce(available), Some(install(app, available))),
@@ -130,7 +149,7 @@ pub fn panel(app: &App) -> Element<'_, Message> {
     let panel=popover_over(
         palette,paper,optical,
         column![header, container(scrollable(
-            column![appearance,rule(palette),accents,rule(palette),places,rule(palette),
+            column![appearance,rule(palette),accents,rule(palette),places,rule(palette),savings,rule(palette),
                 text("Updates are managed manually in Klein Reader.").size(12)].spacing(12).width(Fill)
             ).style(move |_,status|theme::scroller(palette,status)))
             .max_height((app.viewer.viewport().height-65.0).max(110.0))]
